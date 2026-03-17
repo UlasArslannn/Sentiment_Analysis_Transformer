@@ -9,6 +9,7 @@ import numpy as np
 from torch.optim import AdamW
 from torch.utils.data import DataLoader
 from typing import Literal, Tuple
+from tqdm.auto import tqdm
 
 from src.engine.evaluator import compute_metrics, format_metrics_table
 
@@ -51,7 +52,8 @@ def train_epoch(
     model.train()
     total_loss = 0.0
 
-    for batch in loader:
+    pbar = tqdm(loader, desc="  Train", unit="batch", leave=False, dynamic_ncols=True)
+    for batch in pbar:
         optimizer.zero_grad()
         labels = batch["labels"].to(device)
         logits = _forward_pass(model, batch, device, model_type)
@@ -60,6 +62,7 @@ def train_epoch(
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
         total_loss += loss.item()
+        pbar.set_postfix(loss=f"{loss.item():.4f}")
 
     return total_loss / len(loader)
 
@@ -84,7 +87,8 @@ def evaluate_epoch(
     all_probs = []
 
     with torch.no_grad():
-        for batch in loader:
+        pbar = tqdm(loader, desc="  Eval ", unit="batch", leave=False, dynamic_ncols=True)
+        for batch in pbar:
             labels = batch["labels"].to(device)
             logits = _forward_pass(model, batch, device, model_type)
             loss = criterion(logits, labels)
@@ -96,6 +100,7 @@ def evaluate_epoch(
             all_preds.extend(preds.cpu().numpy())
             all_labels.extend(labels.cpu().numpy())
             all_probs.extend(probs[:, 1].cpu().numpy())  # prob of positive class
+            pbar.set_postfix(loss=f"{loss.item():.4f}")
 
     all_preds = np.array(all_preds)
     all_labels = np.array(all_labels)
@@ -143,9 +148,9 @@ def train_model(
 
     best_val_f1 = 0.0
 
-    for epoch in range(1, epochs + 1):
-        print(f"\nEpoch {epoch}/{epochs}")
-        print("-" * 40)
+    epoch_pbar = tqdm(range(1, epochs + 1), desc="Epochs", unit="epoch", dynamic_ncols=True)
+    for epoch in epoch_pbar:
+        epoch_pbar.set_description(f"Epoch {epoch}/{epochs}")
 
         train_loss = train_epoch(model, train_loader, optimizer, criterion, device, model_type)
         val_loss, val_metrics, _, _, _ = evaluate_epoch(
@@ -160,8 +165,15 @@ def train_model(
         history["val_f1"].append(val_metrics["f1"])
         history["val_auc"].append(val_metrics.get("auc", 0.0))
 
-        print(
-            f"  Train Loss: {train_loss:.4f} | "
+        epoch_pbar.set_postfix(
+            train_loss=f"{train_loss:.4f}",
+            val_loss=f"{val_loss:.4f}",
+            val_acc=f"{val_metrics['accuracy']:.4f}",
+            val_f1=f"{val_metrics['f1']:.4f}",
+        )
+        tqdm.write(
+            f"  Epoch {epoch}/{epochs} | "
+            f"Train Loss: {train_loss:.4f} | "
             f"Val Loss: {val_loss:.4f} | "
             f"Val Acc: {val_metrics['accuracy']:.4f} | "
             f"Val F1: {val_metrics['f1']:.4f}"
@@ -170,9 +182,9 @@ def train_model(
         if val_metrics["f1"] > best_val_f1:
             best_val_f1 = val_metrics["f1"]
             torch.save(model.state_dict(), checkpoint_path)
-            print(f"  ✓ Saved best model (val_f1={best_val_f1:.4f}) → {checkpoint_path}")
+            tqdm.write(f"  ✓ Saved best model (val_f1={best_val_f1:.4f}) → {checkpoint_path}")
 
-    print(f"\nTraining complete. Best Val F1: {best_val_f1:.4f}")
+    tqdm.write(f"\nTraining complete. Best Val F1: {best_val_f1:.4f}")
     return history
 
 
